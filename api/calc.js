@@ -11,6 +11,22 @@ const VALID_TERRAIN = ['Electric', 'Grassy', 'Misty', 'Psychic'];
 const VALID_STATUS   = ['brn', 'par', 'psn', 'tox', 'slp', 'frz'];
 const VALID_GAMETYPE = ['Singles', 'Doubles'];
 
+/**
+ * poke-env (and other sources) emit 'unknown_item' when the held item is not
+ * yet known.  @smogon/calc tries to look the string up in its item table and
+ * then dereferences the result without a null-check, crashing with:
+ *   "Cannot read properties of undefined (reading 'megaStone')"
+ *
+ * Any item string that isn't in the calc's item database must be stripped to
+ * undefined so the calc treats the Pokémon as holding no item.
+ */
+function sanitizeItem(gen, raw) {
+    if (raw === null || raw === undefined || raw === '') return undefined;
+    // gen.items.get() normalises to lowercase+no-spaces before looking up
+    const found = gen.items.get(raw);
+    return found ? raw : undefined;  // drop anything the calc doesn't know
+}
+
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
 /**
@@ -115,14 +131,35 @@ function buildPokemon(gen, data, label) {
     if (data.nature   !== undefined) opts.nature    = data.nature;
     if (data.ability  !== undefined) opts.ability   = data.ability;
     if (data.abilityOn !== undefined) opts.abilityOn = Boolean(data.abilityOn);
-    if (data.item     !== undefined) opts.item      = data.item;
+    // Sanitize item: unknown/unrecognised strings (e.g. poke-env's "unknown_item",
+    // "none", etc.) crash the calc internals — strip them to undefined instead.
+    const item = sanitizeItem(gen, data.item);
+    if (item !== undefined) opts.item = item;
     if (data.gender   !== undefined) opts.gender    = data.gender;
-    if (data.status   !== undefined) {
+    // null status (poke-env sends null when no status) must be treated as absent
+    if (data.status != null) {
         if (!VALID_STATUS.includes(data.status))
-            throw new RangeError(`status must be one of [${VALID_STATUS.join(', ')}]`);
+            throw new RangeError(`status must be one of [${VALID_STATUS.join(', ')}], got "${data.status}"`);
         opts.status = data.status;
     }
-    if (data.curHP   !== undefined) opts.curHP      = Number(data.curHP);
+    // curHP: @smogon/calc wants an absolute HP value.
+    // poke-env's pokemon.current_hp is a 0-100 percentage; if the caller passes
+    // curHPPercent:true we back-calculate from the species' max HP instead.
+    if (data.curHP !== undefined && data.curHP !== null) {
+        if (data.curHPPercent) {
+            // Build a temporary Pokemon to read the computed max HP, then scale
+            const tempForHP = new Pokemon(gen, data.species, {
+                level:  data.level  !== undefined ? Number(data.level) : 100,
+                nature: data.nature || 'Serious',
+                evs:    data.evs   || {},
+                ivs:    data.ivs   || {},
+            });
+            const maxHP = tempForHP.originalCurHP;
+            opts.curHP = Math.round((Number(data.curHP) / 100) * maxHP);
+        } else {
+            opts.curHP = Number(data.curHP);
+        }
+    }
     if (data.ivs     !== undefined) opts.ivs        = data.ivs;
     if (data.evs     !== undefined) opts.evs        = data.evs;
     if (data.dvs     !== undefined) opts.dvs        = data.dvs;   // Gen 1-2
