@@ -1,0 +1,7 @@
+{
+  "functions": {
+    "api/calc.js": {
+      "maxDuration": 10
+    }
+  }
+}
